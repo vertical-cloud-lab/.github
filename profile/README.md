@@ -1,5 +1,9 @@
 <img alt="image" src="./vcl-lockup-one-line-outcrop-white-bg.png" />
 
+**Website: [vertical-cloud-lab.github.io](https://vertical-cloud-lab.github.io/)**: people, projects, publications, talks and recent news, updated weekly.
+
+**Project pages:** [Digital Alloy Lab](https://vertical-cloud-lab.github.io/digital-alloy-lab/) · [Vertical lab and CB 154](https://vertical-cloud-lab.github.io/byu-vcl/) · [Powder doser](https://vertical-cloud-lab.github.io/powder-doser/) · [CALIBER](https://vertical-cloud-lab.github.io/caliber/) · [Robot arms](https://vertical-cloud-lab.github.io/robot-arms/) · [Tensegrity optimization](https://vertical-cloud-lab.github.io/tensegrity-optimization/)
+
 At the Vertical Cloud Lab @ Brigham Young University (Provo, UT USA), we integrate the concepts of vertical automation, cloud experimentation, and frugal twins into self-driving labs focused on discovering new structural, aerospace, and energy materials. We also conduct research on advanced optimization methods to find better materials with fewer iterations. We are a new lab and welcome early collaborators and contributors.
 
 ### Vertical Automation
