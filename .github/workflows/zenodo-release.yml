@@ -1,0 +1,76 @@
+# Reusable: archive a release of the calling repo on Zenodo (one record per repo, one version per
+# release), with the lab's Zenodo account, then add it to the vcl community. No GitHub OAuth link.
+#
+# Caller (.github/workflows/zenodo-release.yml in a lab repo):
+#
+#   name: Zenodo release archive
+#   on:
+#     release: {types: [published]}
+#     workflow_dispatch: {inputs: {tag: {required: true}}}
+#   jobs:
+#     zenodo:
+#       if: github.event_name != 'release' || !github.event.release.prerelease
+#       uses: vertical-cloud-lab/.github/.github/workflows/zenodo-release.yml@main
+#       with:
+#         ref: ${{ inputs.tag || github.event.release.tag_name }}
+#         release_body: ${{ github.event.release.body }}
+#         target: ${{ vars.ZENODO_RELEASE_TARGET || 'sandbox' }}
+#       secrets: inherit
+#
+# The repo needs the org secrets ZENODO_API_TOKEN and ZENODO_SANDBOX_API_TOKEN shared with it, and
+# stays on the sandbox until its variable ZENODO_RELEASE_TARGET is "production". Metadata comes from
+# .zenodo.json, else CITATION.cff, else the repo; keep the title stable, since it finds the record.
+name: Zenodo release archive (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      ref: {type: string, required: true}            # tag (or commit) to archive
+      version: {type: string, default: ""}           # defaults to ref
+      release_body: {type: string, default: ""}
+      target: {type: string, default: sandbox}       # sandbox | production
+      community: {type: string, default: vcl}        # Zenodo community slug; "" for none
+      publish: {type: boolean, default: true}        # false leaves a draft to check by hand
+      tools_ref: {type: string, default: main}       # ref of this repo's scripts/zenodo_release.py
+    secrets:
+      ZENODO_API_TOKEN: {required: false}
+      ZENODO_SANDBOX_API_TOKEN: {required: false}
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: vertical-cloud-lab/.github
+          ref: ${{ inputs.tools_ref }}
+          path: .vcl-org
+          sparse-checkout: scripts/zenodo_release.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet "requests==2.32.3" "PyYAML==6.0.2"
+      - name: Archive on Zenodo
+        env:
+          ZENODO_BASE_URL: ${{ inputs.target == 'production' && 'https://zenodo.org/api' || 'https://sandbox.zenodo.org/api' }}
+          ZENODO_TOKEN: ${{ inputs.target == 'production' && secrets.ZENODO_API_TOKEN || secrets.ZENODO_SANDBOX_API_TOKEN }}
+          REPO: ${{ github.repository }}
+          REF: ${{ inputs.ref }}
+          VERSION: ${{ inputs.version || inputs.ref }}
+          RELEASE_BODY: ${{ inputs.release_body }}
+          COMMUNITY: ${{ inputs.community }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Target: ${{ inputs.target == 'production' && 'production' || 'sandbox' }}"
+          python .vcl-org/scripts/zenodo_release.py
