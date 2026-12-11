@@ -170,7 +170,7 @@ jobs:
         if: inputs.mode == 'draft' && always()
         uses: actions/upload-artifact@v4
         with:
-          name: dataset-locations-${{ github.run_id }}
+          name: dataset-locations-${{ inputs.artifact }}
           path: ${{ runner.temp }}/locations.csv
           if-no-files-found: ignore
           retention-days: 90
