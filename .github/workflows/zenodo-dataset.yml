@@ -1,8 +1,9 @@
 # Reusable: put one campaign's data bundles (e.g. BYU ORC simulation output) in a Zenodo dataset
-# record as an UNPUBLISHED draft, with a backup copy in the lab's OneDrive folder and, optionally, a
-# public Hugging Face dataset. It never publishes on Zenodo: that mints a permanent DOI, so it is a
+# record as an UNPUBLISHED draft. It never publishes on Zenodo: that mints a permanent DOI, so it is a
 # person's click on zenodo.org. Afterwards, run it with mode: community to add the published record to
-# the vcl community.
+# the vcl community and, if hf_repo is set, push the same files to a public Hugging Face dataset (only
+# files the published record holds, unchanged). The Box and OneDrive backups are uploaded by the ORC
+# session itself through its upload-only links (decided 2026-12-11); onedrive: true is an optional extra.
 #
 # The data comes in as an Actions artifact holding the bundles plus the campaign's MANIFEST.csv (a
 # file column and a sha256 column; every file is checked against it before anything is uploaded),
@@ -43,7 +44,7 @@ on:
   workflow_call:
     inputs:
       title: {type: string, required: true}           # campaign record title; finds the record later
-      artifact: {type: string, default: ""}           # artifact with bundles + MANIFEST.csv (draft mode)
+      artifact: {type: string, default: ""}           # artifact with bundles + MANIFEST.csv (draft; community with hf_repo)
       run_id: {type: string, default: ""}             # run that uploaded it; default this run
       manifest: {type: string, default: MANIFEST.csv}
       description: {type: string, default: ""}        # HTML allowed; kept from the draft if empty
@@ -53,8 +54,8 @@ on:
       target: {type: string, default: sandbox}        # sandbox | production
       mode: {type: string, default: draft}            # draft | community (after a person publishes)
       community: {type: string, default: vcl}
-      onedrive: {type: boolean, default: true}        # copy the files through ONEDRIVE_ORC_UPLOAD_LINK
-      hf_repo: {type: string, default: ""}            # e.g. vertical-cloud-lab/cnt-orc-<campaign>; public at once
+      onedrive: {type: boolean, default: false}       # also copy through ONEDRIVE_ORC_UPLOAD_LINK (the session normally does)
+      hf_repo: {type: string, default: ""}            # community mode only, e.g. vertical-cloud-lab/cnt-orc-<campaign>; public at once
       environment: {type: string, default: ""}        # GitHub environment holding the secrets, if any
       tools_ref: {type: string, default: main}        # ref of this repo's scripts
     secrets:
@@ -93,7 +94,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Download the data artifact
-        if: inputs.mode == 'draft'
+        if: inputs.artifact != ''
         uses: actions/download-artifact@v4
         with:
           name: ${{ inputs.artifact }}
@@ -101,7 +102,7 @@ jobs:
           run-id: ${{ inputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
       - name: Disk
-        if: inputs.mode == 'draft'
+        if: inputs.artifact != ''
         run: |
           df -h "$RUNNER_TEMP" | tail -1
           du -sh "$RUNNER_TEMP/vcl-data"
@@ -147,7 +148,7 @@ jobs:
             xargs -0 python .vcl-org/scripts/onedrive_request_upload.py
       # Box: a "VCL ORC data" File Request link is planned; add a step here like the OneDrive one.
       - name: Hugging Face dataset (public)
-        if: inputs.mode == 'draft' && inputs.hf_repo != ''
+        if: inputs.mode == 'community' && inputs.hf_repo != '' && inputs.artifact != ''
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ${{ inputs.hf_repo }}

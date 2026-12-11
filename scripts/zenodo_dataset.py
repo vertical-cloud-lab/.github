@@ -13,7 +13,8 @@ MODE=draft (default):
   4. Sets the metadata (dataset, CC-BY-4.0 by default, creators from .zenodo.json in DATA_DIR, else the
      calling repo's CITATION.cff), then writes LOCATIONS (CSV) and the step outputs doi, draft_url and
      record_id.
-MODE=community: adds the latest published version of the record to COMMUNITY.
+MODE=community: adds the latest published version of the record to COMMUNITY. If data came along (for
+Hugging Face), every file must be in that published record, unchanged, or the run fails.
 
 Environment: ZENODO_BASE_URL (ends in /api), ZENODO_TOKEN, REPO, REF, TITLE, DESCRIPTION, VERSION,
 KEYWORDS (comma separated), LICENSE, DATA_DIR, MANIFEST (file name inside DATA_DIR), MODE, COMMUNITY,
@@ -171,9 +172,20 @@ def community_mode():
     latest = max(pub, key=lambda d: d["id"])
     print(f"latest published version: {latest.get('doi_url') or latest['id']}")
     add_to_community(latest.get("record_id") or latest["id"])
+    if DATA_DIR.is_dir():
+        # The data is about to go to Hugging Face: allow only files the published record holds, unchanged.
+        local = check_data()
+        have = {f["filename"]: f for f in call("GET", f"/deposit/depositions/{latest['id']}/files").json()}
+        bad = [n for n, v in local.items()
+               if (have.get(n, {}).get("checksum") or "").removeprefix("md5:") != v[2]]
+        if bad:
+            die(f"not in the published record, or changed since: {bad[:5]}; nothing goes to Hugging Face")
+        print(f"all {len(local)} files match the published record")
+        output(published_doi=latest.get("doi") or "")
 
 
-def draft_mode():
+def check_data() -> dict:
+    """{name: (path, sha256, md5, bytes)} for DATA_DIR, after checking it against the manifest."""
     if not DATA_DIR.is_dir():
         die(f"{DATA_DIR} is missing; did the artifact download?")
     files = sorted(p for p in DATA_DIR.rglob("*") if p.is_file() and p.name != ".zenodo.json")
@@ -196,7 +208,11 @@ def draft_mode():
         elif sha not in listed[p.name]:
             die(f"{p.name}: sha256 {sha[:12]}... does not match {MANIFEST}; not uploading anything")
     print(f"{len(files)} files, {sum(v[3] for v in local.values()) / 1e9:.2f} GB, all listed hashes match")
+    return local
 
+
+def draft_mode():
+    local = check_data()
     deps = mine()
     pub = [d for d in deps if d.get("submitted")]
     if len({d.get("conceptrecid") for d in pub}) > 1:
