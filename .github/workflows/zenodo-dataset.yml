@@ -22,6 +22,7 @@
 #         mode: {description: "draft, or community after publishing", default: draft}
 #   jobs:
 #     dataset:
+#       permissions: {contents: read, actions: read}   # actions: read fetches the artifact
 #       uses: vertical-cloud-lab/.github/.github/workflows/zenodo-dataset.yml@main
 #       with:
 #         title: ${{ inputs.title }}
@@ -73,6 +74,7 @@ jobs:
   dataset:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    environment: ${{ inputs.environment }}
     outputs:
       doi: ${{ steps.zenodo.outputs.doi }}
       draft_url: ${{ steps.zenodo.outputs.draft_url }}
