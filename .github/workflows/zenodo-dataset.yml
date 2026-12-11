@@ -1,0 +1,176 @@
+# Reusable: put one campaign's data bundles (e.g. BYU ORC simulation output) in a Zenodo dataset
+# record as an UNPUBLISHED draft, with a backup copy in the lab's OneDrive folder and, optionally, a
+# public Hugging Face dataset. It never publishes on Zenodo: that mints a permanent DOI, so it is a
+# person's click on zenodo.org. Afterwards, run it with mode: community to add the published record to
+# the vcl community.
+#
+# The data comes in as an Actions artifact holding the bundles plus the campaign's MANIFEST.csv (a
+# file column and a sha256 column; every file is checked against it before anything is uploaded),
+# and optionally a .zenodo.json with creators. Keep artifacts under the runner's free disk (about
+# 14 GB on ubuntu-latest) and upload a large campaign in batches: each run adds to the same draft.
+# The artifact must hold plain (not age-encrypted) files, scrubbed already, since this is public data.
+#
+# Caller (e.g. .github/workflows/orc-data.yml in a lab repo):
+#
+#   name: Archive ORC data
+#   on:
+#     workflow_dispatch:
+#       inputs:
+#         title: {description: "Campaign record title (keep it stable)", required: true}
+#         run_id: {description: "Run that uploaded the data artifact", required: true}
+#         artifact: {description: "Artifact name", required: true}
+#         mode: {description: "draft, or community after publishing", default: draft}
+#   jobs:
+#     dataset:
+#       permissions: {contents: read, actions: read}   # actions: read fetches the artifact
+#       uses: vertical-cloud-lab/.github/.github/workflows/zenodo-dataset.yml@main
+#       with:
+#         title: ${{ inputs.title }}
+#         run_id: ${{ inputs.run_id }}
+#         artifact: ${{ inputs.artifact }}
+#         mode: ${{ inputs.mode }}
+#         target: ${{ vars.ZENODO_DATASET_TARGET || 'sandbox' }}
+#       secrets: inherit
+#
+# Secrets (all optional): ZENODO_API_TOKEN / ZENODO_SANDBOX_API_TOKEN (org secrets shared with the
+# repo), ONEDRIVE_ORC_UPLOAD_LINK (an upload-only Request-files link), HF_TOKEN (write access to the
+# vertical-cloud-lab Hugging Face org; used only when hf_repo is set). Secrets of a GitHub environment
+# reach this job only when its name is passed as `environment`. Never pass the claude-orc session's
+# environment: this job must not share an environment with an agent session.
+name: Zenodo dataset draft (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      title: {type: string, required: true}           # campaign record title; finds the record later
+      artifact: {type: string, default: ""}           # artifact with bundles + MANIFEST.csv (draft mode)
+      run_id: {type: string, default: ""}             # run that uploaded it; default this run
+      manifest: {type: string, default: MANIFEST.csv}
+      description: {type: string, default: ""}        # HTML allowed; kept from the draft if empty
+      version: {type: string, default: ""}            # default today's date
+      keywords: {type: string, default: ""}           # comma separated
+      license: {type: string, default: cc-by-4.0}
+      target: {type: string, default: sandbox}        # sandbox | production
+      mode: {type: string, default: draft}            # draft | community (after a person publishes)
+      community: {type: string, default: vcl}
+      onedrive: {type: boolean, default: true}        # copy the files through ONEDRIVE_ORC_UPLOAD_LINK
+      hf_repo: {type: string, default: ""}            # e.g. vertical-cloud-lab/cnt-orc-<campaign>; public at once
+      environment: {type: string, default: ""}        # GitHub environment holding the secrets, if any
+      tools_ref: {type: string, default: main}        # ref of this repo's scripts
+    secrets:
+      ZENODO_API_TOKEN: {required: false}
+      ZENODO_SANDBOX_API_TOKEN: {required: false}
+      ONEDRIVE_ORC_UPLOAD_LINK: {required: false}
+      HF_TOKEN: {required: false}
+    outputs:
+      doi: {description: "Reserved DOI (resolves once published)", value: "${{ jobs.dataset.outputs.doi }}"}
+      draft_url: {description: "Zenodo draft URL", value: "${{ jobs.dataset.outputs.draft_url }}"}
+
+permissions:
+  contents: read
+  actions: read   # to download an artifact from another run
+
+jobs:
+  dataset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    environment: ${{ inputs.environment }}
+    outputs:
+      doi: ${{ steps.zenodo.outputs.doi }}
+      draft_url: ${{ steps.zenodo.outputs.draft_url }}
+    steps:
+      - uses: actions/checkout@v4   # for CITATION.cff (creators)
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: vertical-cloud-lab/.github
+          ref: ${{ inputs.tools_ref }}
+          path: .vcl-org
+          sparse-checkout: |
+            scripts/zenodo_dataset.py
+            scripts/onedrive_request_upload.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download the data artifact
+        if: inputs.mode == 'draft'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/vcl-data
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Disk
+        if: inputs.mode == 'draft'
+        run: |
+          df -h "$RUNNER_TEMP" | tail -1
+          du -sh "$RUNNER_TEMP/vcl-data"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet "requests==2.32.3" "PyYAML==6.0.2"
+      - name: Zenodo draft
+        id: zenodo
+        env:
+          ZENODO_BASE_URL: ${{ inputs.target == 'production' && 'https://zenodo.org/api' || 'https://sandbox.zenodo.org/api' }}
+          ZENODO_TOKEN: ${{ inputs.target == 'production' && secrets.ZENODO_API_TOKEN || secrets.ZENODO_SANDBOX_API_TOKEN }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.sha }}
+          TITLE: ${{ inputs.title }}
+          DESCRIPTION: ${{ inputs.description }}
+          VERSION: ${{ inputs.version }}
+          KEYWORDS: ${{ inputs.keywords }}
+          LICENSE: ${{ inputs.license }}
+          DATA_DIR: ${{ runner.temp }}/vcl-data
+          MANIFEST: ${{ inputs.manifest }}
+          MODE: ${{ inputs.mode }}
+          COMMUNITY: ${{ inputs.community }}
+          LOCATIONS: ${{ runner.temp }}/locations.csv
+        run: |
+          echo "Target: ${{ inputs.target == 'production' && 'production' || 'sandbox' }}"
+          python .vcl-org/scripts/zenodo_dataset.py
+      - name: OneDrive backup
+        if: inputs.mode == 'draft' && inputs.onedrive
+        env:
+          ONEDRIVE_REQUEST_LINK: ${{ secrets.ONEDRIVE_ORC_UPLOAD_LINK }}
+          FIRST: ORC
+          LAST: ${{ github.event.repository.name }}
+          LOCATIONS: ${{ runner.temp }}/locations.csv
+        run: |
+          if [ -z "$ONEDRIVE_REQUEST_LINK" ]; then
+            echo "::warning::ONEDRIVE_ORC_UPLOAD_LINK is not available to this job; no OneDrive copy"
+            exit 0
+          fi
+          pip install --quiet "playwright==1.49.1"
+          python -m playwright install --with-deps chromium > /dev/null
+          find "$RUNNER_TEMP/vcl-data" -type f ! -name .zenodo.json -print0 |
+            xargs -0 python .vcl-org/scripts/onedrive_request_upload.py
+      # Box: a "VCL ORC data" File Request link is planned; add a step here like the OneDrive one.
+      - name: Hugging Face dataset (public)
+        if: inputs.mode == 'draft' && inputs.hf_repo != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ${{ inputs.hf_repo }}
+          DATA_DIR: ${{ runner.temp }}/vcl-data
+        run: |
+          if [ -z "$HF_TOKEN" ]; then echo "::error::hf_repo is set but HF_TOKEN is not"; exit 1; fi
+          case "$HF_REPO" in vertical-cloud-lab/*) ;; *) echo "::error::hf_repo must be under vertical-cloud-lab/"; exit 1;; esac
+          pip install --quiet "huggingface_hub==0.26.5"
+          python - <<'EOF'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo = os.environ["HF_REPO"]
+          api.create_repo(repo, repo_type="dataset", private=False, exist_ok=True)
+          c = api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=os.environ["DATA_DIR"],
+                                commit_message=f"Add data from {os.environ['GITHUB_REPOSITORY']}@{os.environ['GITHUB_SHA'][:7]}")
+          print(f"Hugging Face: https://huggingface.co/datasets/{repo} ({c.oid[:7]})")
+          EOF
+      - name: Locations (file, sha256 and where each copy is)
+        if: inputs.mode == 'draft' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dataset-locations-${{ inputs.artifact }}
+          path: ${{ runner.temp }}/locations.csv
+          if-no-files-found: ignore
+          retention-days: 90
