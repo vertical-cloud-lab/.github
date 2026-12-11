@@ -73,7 +73,6 @@ jobs:
   dataset:
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    environment: ${{ inputs.environment }}
     outputs:
       doi: ${{ steps.zenodo.outputs.doi }}
       draft_url: ${{ steps.zenodo.outputs.draft_url }}
