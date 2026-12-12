@@ -2,12 +2,12 @@
 
 Passes only if both hold; otherwise it exits 1, nothing is published, and the Zenodo draft stays a draft.
 
-1. Pattern scan: every text file in DATA_DIR, and every text member of the .tar(.gz/.bz2/.xz), .zip and
-   .gz bundles in it (one level of nesting too), is scanned with the transcript archive's patterns
+1. Pattern scan: every text file in DATA_DIR, and every text member of the .tar(.gz/.zst/.bz2/.xz), .zip,
+   .gz and .zst bundles in it (one level of nesting too), is scanned with the transcript archive's patterns
    (byu-vcl transcripts-archive/transcripts.py: credentials, tokens, keys, e-mail and IP addresses,
    phone numbers, tailnet names, share links, high-entropy strings) and, if gitleaks is on PATH,
    gitleaks' service rules. Any hit fails. Binary files and members (checkpoints, arrays) are skipped.
-   A compressed format it can't open (zstd, 7z, rar) fails, since its text can't be checked.
+   A format it can't open (7z, rar) or an archive nested deeper than that fails: its text can't be checked.
 2. Review: DATA_DIR holds REVIEW.json written by the Claude session that reviewed this data against
    byu-vcl transcripts-archive/REVIEW.md (names of lab members and Sterling are fine):
        {"publish": true, "manifest_sha256": "<sha256 of MANIFEST.csv>", "summary": "..."}
@@ -32,12 +32,16 @@ import tarfile
 import tempfile
 import zipfile
 
+import zstandard
+
 DATA_DIR = pathlib.Path(os.environ.get("DATA_DIR", "vcl-data"))
 MANIFEST = os.environ.get("MANIFEST", "").strip() or "MANIFEST.csv"
 GITLEAKS_MAX = float(os.environ.get("GITLEAKS_MAX_BYTES") or 4e9)
 SKIP = {".zenodo.json", "REVIEW.json"}
 CHUNK = 1 << 20
-UNOPENABLE = {b"\x28\xb5\x2f\xfd": "zstd", b"7z\xbc\xaf": "7z", b"Rar!": "rar"}
+UNOPENABLE = {b"7z\xbc\xaf": "7z", b"Rar!": "rar"}
+ZSTD = b"\x28\xb5\x2f\xfd"
+ARCHIVE = (b"\x1f\x8b", ZSTD, b"BZh", b"\xfd7zXZ\x00", b"PK\x03\x04")
 
 spec = importlib.util.spec_from_file_location("transcripts", os.environ["PATTERNS"])
 tr = importlib.util.module_from_spec(spec)
@@ -102,7 +106,26 @@ def scan_stream(where: str, f, depth=0) -> None:
     f = io.BufferedReader(_Prefixed(head, rest), CHUNK)
     for magic, kind in UNOPENABLE.items():
         if head.startswith(magic):
-            problems.append(f"{where}: a {kind} archive can't be opened to check its text; use .tar.gz or .zip")
+            problems.append(f"{where}: a {kind} archive can't be opened to check its text; use .tar.zst, .tar.gz or .zip")
+            return
+    if depth >= 2 and (head.startswith(ARCHIVE) or (len(head) >= 262 and head[257:262] == b"ustar")):
+        problems.append(f"{where}: an archive nested too deep to check; flatten the bundle")
+        return
+    if head.startswith(ZSTD):
+        try:
+            z = zstandard.ZstdDecompressor().stream_reader(f, read_across_frames=True)
+            inner = b""
+            while len(inner) < 65536:
+                block = z.read(65536 - len(inner))
+                if not block:
+                    break
+                inner += block
+            if len(inner) >= 262 and inner[257:262] == b"ustar":
+                f2 = io.BufferedReader(_Prefixed(inner, z), CHUNK)
+                return scan_tar(where, tarfile.open(fileobj=f2, mode="r|"), depth)
+            return scan_stream(where + "!unzstd", io.BufferedReader(_Prefixed(inner, z), CHUNK), depth + 1)
+        except (zstandard.ZstdError, OSError, EOFError, tarfile.TarError) as e:
+            problems.append(f"{where}: zstd data could not be read ({type(e).__name__})")
             return
     if depth < 2 and head[:2] == b"\x1f\x8b":
         try:

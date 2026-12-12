@@ -22,7 +22,7 @@
 # transcripts-archive/REVIEW.md (names of lab members and Sterling are fine; no credentials, e-mail
 # addresses, student grades, private-source text or network internals) and writes
 #   {"publish": true, "manifest_sha256": "<sha256 of MANIFEST.csv>", "summary": "what was checked"}
-# Bundles must be .tar(.gz/.bz2/.xz), .zip or plain files; zstd/7z/rar fail the gate (text can't be checked).
+# Bundles: .tar(.zst/.gz/.bz2/.xz), .zip or plain files; 7z/rar fail the gate (text can't be checked).
 #
 # Caller (e.g. .github/workflows/orc-data.yml in a lab repo):
 #
@@ -197,7 +197,9 @@ jobs:
           DATA_DIR: ${{ runner.temp }}/vcl-data
           MANIFEST: ${{ inputs.manifest }}
           PATTERNS: .vcl-patterns/transcripts-archive/transcripts.py
-        run: python .vcl-org/scripts/redaction_gate.py
+        run: |
+          pip install --quiet "zstandard==0.23.0"
+          python .vcl-org/scripts/redaction_gate.py
       - name: Publish on Zenodo (gate passed)
         id: publish
         if: inputs.mode == 'publish' && inputs.zenodo
