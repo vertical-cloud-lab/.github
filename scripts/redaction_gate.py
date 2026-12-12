@@ -25,6 +25,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,10 @@ SKIP = {".zenodo.json", "REVIEW.json"}
 CHUNK = 1 << 20
 UNOPENABLE = {b"7z\xbc\xaf": "7z", b"Rar!": "rar"}
 ZSTD = b"\x28\xb5\x2f\xfd"
+# Version numbers look like IP addresses to the transcript patterns (nvidia-cublas-cu12==12.9.3.13,
+# lammps 2025.7.22.2.0). Blank those before scanning: a pinned version (after ==, >=, ~= ...) and any
+# dotted run of 5 or more numbers. A bare 4-part address is still caught.
+VERSIONS = re.compile(r"(?<=[=<>~!]=)v?\d+(?:\.\d+)+|(?<![\d.])\d+(?:\.\d+){4,}(?![\d.])")
 ARCHIVE = (b"\x1f\x8b", ZSTD, b"BZh", b"\xfd7zXZ\x00", b"PK\x03\x04")
 
 spec = importlib.util.spec_from_file_location("transcripts", os.environ["PATTERNS"])
@@ -89,10 +94,10 @@ def scan_text(where: str, f) -> None:
         if cut < 0 and len(buf) < 8 * CHUNK:
             continue
         cut = len(buf) if cut < 0 else cut + 1
-        tr.redact_text(buf[:cut].decode("utf-8", "replace"), counts)
+        tr.redact_text(VERSIONS.sub("0", buf[:cut].decode("utf-8", "replace")), counts)
         buf = buf[cut:]
     if buf:
-        tr.redact_text(buf.decode("utf-8", "replace"), counts)
+        tr.redact_text(VERSIONS.sub("0", buf.decode("utf-8", "replace")), counts)
     if out:
         out.close()
     if counts:
