@@ -9,7 +9,10 @@
 # file column and a sha256 column; every file is checked against it before anything is uploaded),
 # and optionally a .zenodo.json with creators. Keep artifacts under the runner's free disk (about
 # 14 GB on ubuntu-latest) and upload a large campaign in batches: each run adds to the same draft.
-# The artifact must hold plain (not age-encrypted) files, scrubbed already, since this is public data.
+# Files ending in .age are decrypted inside this job with ORC_DATA_AGE_IDENTITY (the ORC data key, a
+# secret of each repo's `orc-data` environment, which deploys only from main), so a public repo's ORC
+# session can upload its artifacts encrypted to ORC_DATA_AGE_RECIPIENT (a repo variable). The MANIFEST
+# sha256 values are of the plain files. Scrub before encrypting: Zenodo and Hugging Face get the plain data.
 #
 # Caller (e.g. .github/workflows/orc-data.yml in a lab repo):
 #
@@ -31,13 +34,14 @@
 #         artifact: ${{ inputs.artifact }}
 #         mode: ${{ inputs.mode }}
 #         target: ${{ vars.ZENODO_DATASET_TARGET || 'sandbox' }}
+#         environment: orc-data   # holds ORC_DATA_AGE_IDENTITY
 #       secrets: inherit
 #
 # Secrets (all optional): ZENODO_API_TOKEN / ZENODO_SANDBOX_API_TOKEN (org secrets shared with the
 # repo), ONEDRIVE_ORC_UPLOAD_LINK (an upload-only Request-files link), HF_TOKEN (write access to the
 # vertical-cloud-lab Hugging Face org; used only when hf_repo is set). Secrets of a GitHub environment
-# reach this job only when its name is passed as `environment`. Never pass the claude-orc session's
-# environment: this job must not share an environment with an agent session.
+# reach this job only when its name is passed as `environment`: pass orc-data. Never pass the
+# claude-orc session's environment (byu-rc): this job must not share an environment with an agent session.
 name: Zenodo dataset draft (reusable)
 
 on:
@@ -63,6 +67,7 @@ on:
       ZENODO_SANDBOX_API_TOKEN: {required: false}
       ONEDRIVE_ORC_UPLOAD_LINK: {required: false}
       HF_TOKEN: {required: false}
+      ORC_DATA_AGE_IDENTITY: {required: false}
     outputs:
       doi: {description: "Reserved DOI (resolves once published)", value: "${{ jobs.dataset.outputs.doi }}"}
       draft_url: {description: "Zenodo draft URL", value: "${{ jobs.dataset.outputs.draft_url }}"}
@@ -106,6 +111,28 @@ jobs:
         run: |
           df -h "$RUNNER_TEMP" | tail -1
           du -sh "$RUNNER_TEMP/vcl-data"
+      - name: Decrypt .age files (ORC data key)
+        if: inputs.artifact != ''
+        env:
+          ORC_DATA_AGE_IDENTITY: ${{ secrets.ORC_DATA_AGE_IDENTITY }}
+        run: |
+          shopt -s globstar nullglob
+          enc=("$RUNNER_TEMP"/vcl-data/**/*.age)
+          if [ ${#enc[@]} -eq 0 ]; then echo "no .age files"; exit 0; fi
+          if [ -z "$ORC_DATA_AGE_IDENTITY" ]; then
+            echo "::error::${#enc[@]} .age files but no ORC_DATA_AGE_IDENTITY; call with environment: orc-data"; exit 1
+          fi
+          command -v age > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq age > /dev/null; }
+          umask 077
+          key="$RUNNER_TEMP/orc-data.key"
+          echo "$ORC_DATA_AGE_IDENTITY" > "$key"
+          for f in "${enc[@]}"; do
+            if ! age -d -i "$key" -o "${f%.age}" "$f"; then
+              rm -f "$key"; echo "::error::could not decrypt $(basename "$f"); was it encrypted to ORC_DATA_AGE_RECIPIENT?"; exit 1
+            fi
+            rm "$f"; echo "decrypted $(basename "${f%.age}")"
+          done
+          rm -f "$key"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
