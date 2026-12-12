@@ -1,9 +1,13 @@
-# Reusable: put one campaign's data bundles (e.g. BYU ORC simulation output) in a Zenodo dataset
-# record as an UNPUBLISHED draft. It never publishes on Zenodo: that mints a permanent DOI, so it is a
-# person's click on zenodo.org. Afterwards, run it with mode: community to add the published record to
-# the vcl community and, if hf_repo is set, push the same files to a public Hugging Face dataset (only
-# files the published record holds, unchanged). The Box and OneDrive backups are uploaded by the ORC
-# session itself through its upload-only links (decided 2026-12-11); onedrive: true is an optional extra.
+# Reusable: put one campaign's data bundles (e.g. BYU ORC simulation output) in a Zenodo dataset record.
+# mode: draft leaves an UNPUBLISHED draft. mode: publish (Sterling's rule, 2026-12-12: public without his
+# check once the redaction check passes) fills the draft, runs the redaction gate (scripts/redaction_gate.py:
+# byu-vcl's transcript patterns + gitleaks over every text file and bundle member, and a REVIEW.json
+# verdict tied to MANIFEST.csv), and only if it passes publishes the record and adds it to the vcl
+# community. A failed gate leaves the draft. Sets over Zenodo's 50 GB: zenodo: false and hf_repo, so the
+# gated files go to a public Hugging Face dataset instead. mode: community (after a person published by
+# hand) adds the record to vcl and, with hf_repo, pushes files the published record holds, unchanged.
+# The Box and OneDrive backups are uploaded by the ORC session itself through its upload-only links
+# (decided 2026-12-11); onedrive: true is an optional extra.
 #
 # The data comes in as an Actions artifact holding the bundles plus the campaign's MANIFEST.csv (a
 # file column and a sha256 column; every file is checked against it before anything is uploaded),
@@ -14,6 +18,12 @@
 # session can upload its artifacts encrypted to ORC_DATA_AGE_RECIPIENT (a repo variable). The MANIFEST
 # sha256 values are of the plain files. Scrub before encrypting: Zenodo and Hugging Face get the plain data.
 #
+# REVIEW.json (mode: publish): the Claude session that made or reviewed the data checks it against byu-vcl
+# transcripts-archive/REVIEW.md (names of lab members and Sterling are fine; no credentials, e-mail
+# addresses, student grades, private-source text or network internals) and writes
+#   {"publish": true, "manifest_sha256": "<sha256 of MANIFEST.csv>", "summary": "what was checked"}
+# Bundles: .tar(.zst/.gz/.bz2/.xz), .zip or plain files; 7z/rar fail the gate (text can't be checked).
+#
 # Caller (e.g. .github/workflows/orc-data.yml in a lab repo):
 #
 #   name: Archive ORC data
@@ -23,7 +33,7 @@
 #         title: {description: "Campaign record title (keep it stable)", required: true}
 #         run_id: {description: "Run that uploaded the data artifact", required: true}
 #         artifact: {description: "Artifact name", required: true}
-#         mode: {description: "draft, or community after publishing", default: draft}
+#         mode: {description: "draft, publish (after the redaction gate) or community", default: draft}
 #   jobs:
 #     dataset:
 #       permissions: {contents: read, actions: read}   # actions: read fetches the artifact
@@ -56,10 +66,12 @@ on:
       keywords: {type: string, default: ""}           # comma separated
       license: {type: string, default: cc-by-4.0}
       target: {type: string, default: sandbox}        # sandbox | production
-      mode: {type: string, default: draft}            # draft | community (after a person publishes)
+      mode: {type: string, default: draft}            # draft | publish (gated) | community (after a manual publish)
+      zenodo: {type: boolean, default: true}          # false: Hugging Face only (sets over Zenodo's 50 GB; publish mode)
+      redaction_ref: {type: string, default: main}    # ref of byu-vcl transcripts-archive/transcripts.py (the patterns)
       community: {type: string, default: vcl}
       onedrive: {type: boolean, default: false}       # also copy through ONEDRIVE_ORC_UPLOAD_LINK (the session normally does)
-      hf_repo: {type: string, default: ""}            # community mode only, e.g. vertical-cloud-lab/cnt-orc-<campaign>; public at once
+      hf_repo: {type: string, default: ""}            # publish/community mode, e.g. vertical-cloud-lab/cnt-orc-<campaign>; public at once
       environment: {type: string, default: ""}        # GitHub environment holding the secrets, if any
       tools_ref: {type: string, default: main}        # ref of this repo's scripts
     secrets:
@@ -69,7 +81,7 @@ on:
       HF_TOKEN: {required: false}
       ORC_DATA_AGE_IDENTITY: {required: false}
     outputs:
-      doi: {description: "Reserved DOI (resolves once published)", value: "${{ jobs.dataset.outputs.doi }}"}
+      doi: {description: "DOI (reserved in draft mode; resolves once published)", value: "${{ jobs.dataset.outputs.publish_doi || jobs.dataset.outputs.doi }}"}
       draft_url: {description: "Zenodo draft URL", value: "${{ jobs.dataset.outputs.draft_url }}"}
 
 permissions:
@@ -83,7 +95,8 @@ jobs:
     environment: ${{ inputs.environment }}
     outputs:
       doi: ${{ steps.zenodo.outputs.doi }}
-      draft_url: ${{ steps.zenodo.outputs.draft_url }}
+      publish_doi: ${{ steps.publish.outputs.doi }}
+      draft_url: ${{ steps.publish.outputs.draft_url || steps.zenodo.outputs.draft_url }}
     steps:
       - uses: actions/checkout@v4   # for CITATION.cff (creators)
         with:
@@ -96,6 +109,17 @@ jobs:
           sparse-checkout: |
             scripts/zenodo_dataset.py
             scripts/onedrive_request_upload.py
+            scripts/redaction_gate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Redaction patterns (byu-vcl transcript archive)
+        if: inputs.mode == 'publish'
+        uses: actions/checkout@v4
+        with:
+          repository: vertical-cloud-lab/byu-vcl
+          ref: ${{ inputs.redaction_ref }}
+          path: .vcl-patterns
+          sparse-checkout: transcripts-archive/transcripts.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Download the data artifact
@@ -139,6 +163,7 @@ jobs:
       - run: pip install --quiet "requests==2.32.3" "PyYAML==6.0.2"
       - name: Zenodo draft
         id: zenodo
+        if: inputs.zenodo || inputs.mode == 'community'
         env:
           ZENODO_BASE_URL: ${{ inputs.target == 'production' && 'https://zenodo.org/api' || 'https://sandbox.zenodo.org/api' }}
           ZENODO_TOKEN: ${{ inputs.target == 'production' && secrets.ZENODO_API_TOKEN || secrets.ZENODO_SANDBOX_API_TOKEN }}
@@ -151,14 +176,44 @@ jobs:
           LICENSE: ${{ inputs.license }}
           DATA_DIR: ${{ runner.temp }}/vcl-data
           MANIFEST: ${{ inputs.manifest }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.mode == 'publish' && 'draft' || inputs.mode }}
           COMMUNITY: ${{ inputs.community }}
           LOCATIONS: ${{ runner.temp }}/locations.csv
         run: |
           echo "Target: ${{ inputs.target == 'production' && 'production' || 'sandbox' }}"
           python .vcl-org/scripts/zenodo_dataset.py
+      - name: Install gitleaks (pinned, checksum-verified)
+        if: inputs.mode == 'publish'
+        run: |
+          set -euo pipefail
+          v=8.30.1
+          curl -sSfL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v$v/gitleaks_${v}_linux_x64.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar -xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Redaction gate (patterns + gitleaks + REVIEW.json)
+        if: inputs.mode == 'publish'
+        env:
+          DATA_DIR: ${{ runner.temp }}/vcl-data
+          MANIFEST: ${{ inputs.manifest }}
+          PATTERNS: .vcl-patterns/transcripts-archive/transcripts.py
+        run: |
+          pip install --quiet "zstandard==0.23.0"
+          python .vcl-org/scripts/redaction_gate.py
+      - name: Publish on Zenodo (gate passed)
+        id: publish
+        if: inputs.mode == 'publish' && inputs.zenodo
+        env:
+          ZENODO_BASE_URL: ${{ inputs.target == 'production' && 'https://zenodo.org/api' || 'https://sandbox.zenodo.org/api' }}
+          ZENODO_TOKEN: ${{ inputs.target == 'production' && secrets.ZENODO_API_TOKEN || secrets.ZENODO_SANDBOX_API_TOKEN }}
+          TITLE: ${{ inputs.title }}
+          DATA_DIR: ${{ runner.temp }}/vcl-data
+          MANIFEST: ${{ inputs.manifest }}
+          MODE: publish
+          COMMUNITY: ${{ inputs.community }}
+        run: python .vcl-org/scripts/zenodo_dataset.py
       - name: OneDrive backup
-        if: inputs.mode == 'draft' && inputs.onedrive
+        if: inputs.mode != 'community' && inputs.onedrive
         env:
           ONEDRIVE_REQUEST_LINK: ${{ secrets.ONEDRIVE_ORC_UPLOAD_LINK }}
           FIRST: ORC
@@ -171,11 +226,11 @@ jobs:
           fi
           pip install --quiet "playwright==1.49.1"
           python -m playwright install --with-deps chromium > /dev/null
-          find "$RUNNER_TEMP/vcl-data" -type f ! -name .zenodo.json -print0 |
+          find "$RUNNER_TEMP/vcl-data" -type f ! -name .zenodo.json ! -name REVIEW.json -print0 |
             xargs -0 python .vcl-org/scripts/onedrive_request_upload.py
       # Box: a "VCL ORC data" File Request link is planned; add a step here like the OneDrive one.
       - name: Hugging Face dataset (public)
-        if: inputs.mode == 'community' && inputs.hf_repo != '' && inputs.artifact != ''
+        if: inputs.mode != 'draft' && inputs.hf_repo != '' && inputs.artifact != ''
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO: ${{ inputs.hf_repo }}
@@ -191,11 +246,12 @@ jobs:
           repo = os.environ["HF_REPO"]
           api.create_repo(repo, repo_type="dataset", private=False, exist_ok=True)
           c = api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=os.environ["DATA_DIR"],
+                                ignore_patterns=[".zenodo.json", "REVIEW.json"],
                                 commit_message=f"Add data from {os.environ['GITHUB_REPOSITORY']}@{os.environ['GITHUB_SHA'][:7]}")
           print(f"Hugging Face: https://huggingface.co/datasets/{repo} ({c.oid[:7]})")
           EOF
       - name: Locations (file, sha256 and where each copy is)
-        if: inputs.mode == 'draft' && always()
+        if: inputs.mode != 'community' && always()
         uses: actions/upload-artifact@v4
         with:
           name: dataset-locations-${{ inputs.artifact }}
