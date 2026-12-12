@@ -1,8 +1,8 @@
-"""Put one campaign's data bundles in a Zenodo dataset record as an UNPUBLISHED draft.
+"""Put one campaign's data bundles in a Zenodo dataset record: a draft, then (MODE=publish) public.
 
-Run by .github/workflows/zenodo-dataset.yml (a reusable workflow). It never publishes: publishing mints a
-permanent DOI, so that stays a person's click on zenodo.org. After that click, the same workflow with
-MODE=community adds the published record to the Zenodo community and accepts the request.
+Run by .github/workflows/zenodo-dataset.yml (a reusable workflow). MODE=draft never publishes. MODE=publish
+is run only after the workflow's redaction gate passed (scripts/redaction_gate.py; Sterling's rule,
+2026-12-12: ORC data goes public without his check once it passes that gate).
 
 MODE=draft (default):
   1. Checks every file in DATA_DIR against the campaign manifest (sha256), and fails on a mismatch.
@@ -13,6 +13,8 @@ MODE=draft (default):
   4. Sets the metadata (dataset, CC-BY-4.0 by default, creators from .zenodo.json in DATA_DIR, else the
      calling repo's CITATION.cff), then writes LOCATIONS (CSV) and the step outputs doi, draft_url and
      record_id.
+MODE=publish: publishes the draft that MODE=draft just filled, then adds it to COMMUNITY. Every file in the
+  draft must be one this run checked (same md5) or one already public in the previous version, unchanged.
 MODE=community: adds the latest published version of the record to COMMUNITY. If data came along (for
 Hugging Face), every file must be in that published record, unchanged, or the run fails.
 
@@ -46,6 +48,7 @@ COMMUNITY = os.environ.get("COMMUNITY", "").strip()
 LOCATIONS = pathlib.Path(os.environ.get("LOCATIONS", "locations.csv"))
 MAX_FILES = 100  # Zenodo's per-record file limit
 MAX_BYTES = 50 * 10**9  # Zenodo's per-record size limit
+SKIP = {".zenodo.json", "REVIEW.json"}  # inputs to this workflow, not data
 
 s = requests.Session()
 s.headers["Authorization"] = f"Bearer {TOKEN}"
@@ -188,7 +191,7 @@ def check_data() -> dict:
     """{name: (path, sha256, md5, bytes)} for DATA_DIR, after checking it against the manifest."""
     if not DATA_DIR.is_dir():
         die(f"{DATA_DIR} is missing; did the artifact download?")
-    files = sorted(p for p in DATA_DIR.rglob("*") if p.is_file() and p.name != ".zenodo.json")
+    files = sorted(p for p in DATA_DIR.rglob("*") if p.is_file() and p.name not in SKIP)
     names = [p.name for p in files]
     dup = {n for n in names if names.count(n) > 1}
     if dup:
@@ -289,6 +292,39 @@ def draft_mode():
             f"({up} uploaded, {skip} unchanged). Publishing is a person's click on Zenodo.")
 
 
+def publish_mode():
+    local = check_data()
+    deps = mine()
+    drafts = [d for d in deps if not d.get("submitted")]
+    if not drafts:
+        die(f"no unpublished draft titled {TITLE!r}; the draft step should have made one")
+    draft = call("GET", f"/deposit/depositions/{drafts[0]['id']}").json()
+    files = {f["filename"]: (f.get("checksum") or "").removeprefix("md5:")
+             for f in call("GET", f"/deposit/depositions/{draft['id']}/files").json()}
+    pub = [d for d in deps if d.get("submitted")]
+    prev = {}
+    if pub:
+        prev = {f["filename"]: (f.get("checksum") or "").removeprefix("md5:")
+                for f in call("GET", f"/deposit/depositions/{max(pub, key=lambda d: d['id'])['id']}/files").json()}
+    # Publish only files the gate just checked, or files already public and unchanged.
+    unchecked = [n for n, md5 in files.items()
+                 if not (n in local and local[n][2] == md5) and prev.get(n) != md5]
+    if unchecked:
+        die(f"the draft holds files this run didn't check: {unchecked[:5]}; send them in this artifact")
+    missing = [n for n in local if files.get(n) != local[n][2]]
+    if missing:
+        die(f"not in the draft as checked: {missing[:5]}")
+    d = call("POST", f"/deposit/depositions/{draft['id']}/actions/publish").json()
+    doi = d.get("doi") or ""
+    html = (d.get("links") or {}).get("html") or (d.get("links") or {}).get("record_html", "")
+    print(f"PUBLISHED {doi} ({'sandbox' if 'sandbox' in BASE else 'production'}): {html}")
+    if COMMUNITY:
+        add_to_community(d.get("record_id") or d["id"])
+    output(doi=doi, published_doi=doi, draft_url=html, record_id=d["id"])
+    summary(f"Zenodo: published [{doi}]({html}) after the redaction gate passed "
+            f"({len(local)} files checked in this run, {len(files) - len(local)} carried over).")
+
+
 def main():
     if not BASE.endswith("/api") or not TOKEN:
         die("ZENODO_BASE_URL (ending in /api) and the Zenodo token must be set; is the org secret "
@@ -299,8 +335,10 @@ def main():
         community_mode()
     elif MODE == "draft":
         draft_mode()
+    elif MODE == "publish":
+        publish_mode()
     else:
-        die(f"MODE must be draft or community, not {MODE!r}")
+        die(f"MODE must be draft, publish or community, not {MODE!r}")
 
 
 if __name__ == "__main__":
